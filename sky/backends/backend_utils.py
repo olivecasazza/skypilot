@@ -2510,6 +2510,40 @@ def _update_cluster_status(
             backend = get_backend_from_handle(handle)
             if isinstance(backend, backends.CloudVmRayBackend):
                 if is_head_node_alive:
+                    if record['to_down'] and ray_cluster_unhealthy:
+                        # Server-side fallback: the head VM is alive but Ray
+                        # is dead and autodown was requested.  The on-VM
+                        # skylet may have already run `ray stop` but not yet
+                        # completed `terminate_instances`, or termination
+                        # failed.  Trigger teardown from the server side so
+                        # the cluster does not stay in INIT forever.
+                        logger.info(
+                            f'Cluster {cluster_name!r} has autodown set, '
+                            'head node alive but Ray unhealthy. '
+                            'Triggering server-side teardown.')
+                        from sky.provision import common as provision_common  # pylint: disable=import-outside-toplevel
+                        try:
+                            ray_config = (
+                                global_user_state.get_cluster_yaml_dict(
+                                    handle.cluster_yaml))
+                            provision_common.terminate_instances(
+                                provider_name=repr(
+                                    launched_resources.cloud),
+                                cluster_name_on_cloud=(
+                                    handle.cluster_name_on_cloud),
+                                provider_config=ray_config['provider'],
+                            )
+                        except Exception as e:  # pylint: disable=broad-except
+                            logger.warning(
+                                f'Server-side terminate failed for '
+                                f'{cluster_name!r}: '
+                                f'{common_utils.format_exception(e)}')
+                        backend.post_teardown_cleanup(
+                            handle, terminate=True, purge=False)
+                        return global_user_state.get_cluster_from_name(
+                            cluster_name,
+                            include_user_info=include_user_info,
+                            summary_response=summary_response)
                     logger.debug(
                         f'Skipping autostop reset for cluster {cluster_name!r} '
                         'because the head node is alive.')
